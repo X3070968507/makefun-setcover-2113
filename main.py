@@ -60,7 +60,9 @@ def solve_one(U, masks):
     if lb == ub:
         return ub
 
-    # Sets covering each element, elements ordered by fewest choices.
+    # Sets covering each element. masks is sorted largest-first, so each
+    # element's list is already in a good branching order; sorting by
+    # effective gain at every search node measured much slower.
     elem_sets = [[] for _ in range(U)]
     for m in masks:
         mm = m
@@ -68,7 +70,9 @@ def solve_one(U, masks):
             low = mm & -mm
             elem_sets[low.bit_length() - 1].append(m)
             mm ^= low
-    elem_order = sorted(range(U), key=lambda e: len(elem_sets[e]))
+    # Branch table: (element bit, its covering sets), fewest choices first.
+    branches = [(1 << e, elem_sets[e])
+                for e in sorted(range(U), key=lambda e: len(elem_sets[e]))]
 
     # Packing lower bound: elements pairwise sharing no set each need a
     # distinct set. Greedily pick such elements, preferring ones that
@@ -101,22 +105,19 @@ def solve_one(U, masks):
             return True
         if k == 0:
             return False
-        if -(-uncovered.bit_count() // max_size) > k:
+        if (uncovered.bit_count() + max_size - 1) // max_size > k:
             return False
         prev = failed.get(uncovered)
         if prev is not None and prev >= k:
             return False
-        # Branch on the uncovered element with fewest covering sets;
-        # try its sets largest-effective-first. (Evaluating several
-        # elements or filtering dominated candidates per node measured
-        # slower than this plain branching.)
-        for e in elem_order:
-            if uncovered >> e & 1:
+        # Branch on the uncovered element with fewest covering sets.
+        # (Evaluating several elements or filtering dominated
+        # candidates per node measured slower than plain branching.)
+        for bit, cands in branches:
+            if uncovered & bit:
                 break
-        cands = sorted((m & uncovered for m in elem_sets[e]),
-                       key=int.bit_count, reverse=True)
-        for em in cands:
-            if dfs(uncovered & ~em, k - 1):
+        for m in cands:
+            if dfs(uncovered & ~m, k - 1):
                 return True
         if prev is None or k > prev:
             failed[uncovered] = k
