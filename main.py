@@ -29,14 +29,34 @@ def solve_one(U, masks):
     masks = keep
     max_size = masks[0].bit_count()
 
-    # Greedy upper bound.
-    uncovered = full
-    ub = 0
-    while uncovered:
-        best = max(masks, key=lambda m: (m & uncovered).bit_count())
-        uncovered &= ~best
-        ub += 1
+    # Greedy upper bound, restarted from each of the largest sets as the
+    # forced first pick; a tighter ub shrinks the search below.
+    def greedy(uncovered, first=None):
+        count = 0
+        if first is not None:
+            uncovered &= ~first
+            count = 1
+        while uncovered:
+            best = None
+            best_gain = -1
+            for m in masks:
+                gain = (m & uncovered).bit_count()
+                if gain > best_gain:
+                    best_gain = gain
+                    best = m
+            uncovered &= ~best
+            count += 1
+        return count
+
+    ub = greedy(full)
     lb = -(-U // max_size)
+    if lb < ub:
+        for first in masks[:16]:
+            cand = greedy(full, first)
+            if cand < ub:
+                ub = cand
+                if ub == lb:
+                    break
     if lb == ub:
         return ub
 
@@ -49,6 +69,28 @@ def solve_one(U, masks):
             elem_sets[low.bit_length() - 1].append(m)
             mm ^= low
     elem_order = sorted(range(U), key=lambda e: len(elem_sets[e]))
+
+    # Packing lower bound: elements pairwise sharing no set each need a
+    # distinct set. Greedily pick such elements, preferring ones that
+    # share a set with few others. (Applied once here; per search node
+    # its cost outweighs the pruning on benchmark-sized instances.)
+    together_all = []
+    for e in range(U):
+        together = 0
+        for m in elem_sets[e]:
+            together |= m
+        together_all.append(together)
+    blocked = 0
+    packing = 0
+    for e in sorted(range(U), key=lambda e: together_all[e].bit_count()):
+        bit = 1 << e
+        if not blocked & bit:
+            packing += 1
+            blocked |= together_all[e]
+    if packing > lb:
+        lb = packing
+        if lb == ub:
+            return ub
 
     # Decision search: can `uncovered` be covered with k more sets?
     # Branch on an uncovered element: some chosen set must contain it.
@@ -64,15 +106,17 @@ def solve_one(U, masks):
         prev = failed.get(uncovered)
         if prev is not None and prev >= k:
             return False
-        # Uncovered element with fewest covering sets.
+        # Branch on the uncovered element with fewest covering sets;
+        # try its sets largest-effective-first. (Evaluating several
+        # elements or filtering dominated candidates per node measured
+        # slower than this plain branching.)
         for e in elem_order:
             if uncovered >> e & 1:
                 break
-        cands = sorted(elem_sets[e],
-                       key=lambda m: (m & uncovered).bit_count(),
-                       reverse=True)
-        for m in cands:
-            if dfs(uncovered & ~m, k - 1):
+        cands = sorted((m & uncovered for m in elem_sets[e]),
+                       key=int.bit_count, reverse=True)
+        for em in cands:
+            if dfs(uncovered & ~em, k - 1):
                 return True
         if prev is None or k > prev:
             failed[uncovered] = k
